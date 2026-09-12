@@ -32,6 +32,7 @@
  */
 (function () {
   'use strict';
+  
 
   const GUID_RE = /[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}/;
   const COPY_MENU_TEXT_RE = /copy stream url/i;
@@ -70,76 +71,6 @@
     if (lastClickItemId) return lastClickItemId;
     if (hashMatch) return hashMatch[1].replace(/-/g, ''); // last resort
     return null;
-  }
-
-  // ---- clipboard (navigator.clipboard needs a secure context; plain LAN
-  // http doesn't have it at all, so fall back to execCommand) ----
-  async function copyToClipboard(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      try { await navigator.clipboard.writeText(text); return true; }
-      catch (e) { console.warn('[audio-only-menu] navigator.clipboard failed, trying fallback', e); }
-    }
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(ta);
-      return ok;
-    } catch (e) {
-      console.error('[audio-only-menu] fallback copy failed', e);
-      return false;
-    }
-  }
-
-  // ---- toast ----
-  function showToast(message) {
-    const el = document.createElement('div');
-    el.textContent = message;
-    el.style.cssText = [
-      'position:fixed', 'left:50%', 'bottom:64px', 'transform:translateX(-50%)',
-      'background:#2b2b2b', 'color:#fff', 'padding:10px 20px', 'border-radius:4px',
-      'font-family:sans-serif', 'font-size:14px', 'z-index:99999',
-      'box-shadow:0 2px 8px rgba(0,0,0,0.4)', 'opacity:0', 'transition:opacity 0.2s'
-    ].join(';');
-    document.body.appendChild(el);
-    requestAnimationFrame(function () { el.style.opacity = '1'; });
-    setTimeout(function () {
-      el.style.opacity = '0';
-      setTimeout(function () { el.remove(); }, 250);
-    }, 2500);
-  }
-
-  // ---- close the action sheet the way an outside click would ----
-  // Escape didn't work (confirmed) -- this app uses React Router, so the
-  // action sheet is likely a React modal that listens for an outside
-  // pointerdown/mousedown/click rather than a keyboard shortcut. Try a
-  // real backdrop element first if one exists, otherwise synthesize a
-  // full pointer/mouse event sequence at a point clearly outside the
-  // menu's bounding box, dispatched at document level so a delegated
-  // "did you click outside me?" listener has a real event to catch.
-  function closeActionSheet(actionSheetRoot) {
-    const backdrop = document.querySelector(
-      '.actionSheetBackdrop, .dialogBackdrop, .dialog-backdrop, .actionsheetBackdrop'
-    );
-    if (backdrop) {
-      backdrop.click();
-      return;
-    }
-
-    let x = 5, y = 5;
-    if (actionSheetRoot) {
-      const rect = actionSheetRoot.getBoundingClientRect();
-      if (rect.left < 20 && rect.top < 20) { x = window.innerWidth - 5; y = window.innerHeight - 5; }
-    }
-    const target = document.elementFromPoint(x, y) || document.body;
-    ['pointerdown', 'mousedown', 'mouseup', 'click'].forEach(function (type) {
-      target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-    });
   }
 
   // ---- codec-aware url building ----
@@ -224,21 +155,21 @@
       const itemId = resolveItemId();
       if (!itemId) {
         console.warn('[audio-only-menu] no item id resolved (hash:', location.hash, ', lastClick:', lastClickItemId, ')');
-        showToast('Could not determine item');
-        closeActionSheet(actionSheetRoot);
+        //toast('Could not determine item');
+        window.menuclose();
         return;
       }
 
       try {
         const url = await buildAudioOnlyUrl(itemId, 0);
-        const ok = await copyToClipboard(url);
+        const ok = await window.copy(url);
         console.log(ok ? '[audio-only-menu] copied' : '[audio-only-menu] copy failed', url);
-        showToast(ok ? 'Audio-only URL copied' : 'Copy failed');
+        window.toast(ok ? 'Audio-only URL copied' : 'Copy failed');
       } catch (e) {
         console.error('[audio-only-menu] failed to build/copy url', e);
-        showToast('Failed to build URL');
+        //toast('Failed to build URL');
       }
-      closeActionSheet(actionSheetRoot);
+      window.menuclose();
     }, true);
 
     original.insertAdjacentElement('afterend', clone);
@@ -258,4 +189,137 @@
   observer.observe(document.body, { childList: true, subtree: true });
 
   console.log('[audio-only-menu] script loaded (v11)');
+  
+ /* 
+*/
+
+console.log('[audio-only-menu] script gg loaded (v11)');  
 })();
+
+
+
+
+// JELLYFIN USES THIS FUNCTION TO COPY TO CLIPBOARD
+// TODO: check if exists
+window.copy = function(e) {
+    let req;
+
+    window.webpackChunk.push([
+        [Symbol()],
+        {},
+        function(r) {
+            req = r;
+        }
+    ]);
+
+    if (!req?.m) {
+        console.warn('Jellyfin Webpack require not available');
+        return false;
+    }
+
+    for (const [id, factory] of Object.entries(req.m)) {
+        const src = Function.prototype.toString.call(factory);
+
+        if (
+            /*src.includes('components/toast') ||
+            src.includes('toast-container') ||*/
+            src.includes('copy')
+        ) {
+            try {
+                const mod = req(id);
+
+                for (const value of Object.values(mod)) {
+                    if (typeof value === 'function') {
+                        return value(e);
+                    }
+                }
+            } catch {}
+        }
+    }
+
+    console.warn('Copy function not found');
+    return false;
+};
+window.copycopy = async function (e) {
+   try{ copy(e);} catch {console.log("cant copy()",e);}
+};
+/*
+...usage, src https://github.com/jellyfin/jellyfin-web/blob/937f603fbf997920bf1e8f615846ef3252dddd47/src/components/itemContextMenu.js#L483
+                copy(downloadHref).then(() => {
+                    toast(globalize.translate('CopyStreamURLSuccess'));
+                }).catch(() => {
+                    prompt(globalize.translate('CopyStreamURL'), downloadHref);
+                });
+*/
+
+// CORRECTLY EMULATE CLICK OUTSIDE OF 3-DOT MENU
+window.menuclose = function() {
+    const menu = document.querySelector('body > div.dialogContainer > div');
+    if (!menu) return false;
+
+    const target = document.elementFromPoint(1, 1);
+
+    if (menu.contains(target)) {
+        console.warn('Refusing to click: (1,1) is inside the menu');
+        return false;
+    }
+
+    const opts = {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        clientX: 1,
+        clientY: 1,
+        button: 0
+    };
+
+    target?.dispatchEvent(new PointerEvent('pointerdown', opts));
+    target?.dispatchEvent(new MouseEvent('mousedown', opts));
+    target?.dispatchEvent(new MouseEvent('mouseup', opts));
+    target?.dispatchEvent(new PointerEvent('pointerup', opts));
+    target?.dispatchEvent(new MouseEvent('click', opts));
+
+    return true;
+}
+
+
+// GET JELLYFINS NATIVE TOAST FUNCTION
+window.toast = function(e) {
+    let req;
+
+    window.webpackChunk.push([
+        [Symbol()],
+        {},
+        function(r) {
+            req = r;
+        }
+    ]);
+
+    if (!req?.m) {
+        console.warn('Jellyfin Webpack require not available');
+        return false;
+    }
+
+    for (const [id, factory] of Object.entries(req.m)) {
+        const src = Function.prototype.toString.call(factory);
+
+        if (
+            src.includes('components/toast') ||
+            src.includes('toast-container') ||
+            src.includes('toast')
+        ) {
+            try {
+                const mod = req(id);
+
+                for (const value of Object.values(mod)) {
+                    if (typeof value === 'function') {
+                        return value(e);
+                    }
+                }
+            } catch {}
+        }
+    }
+
+    console.warn('Toast function not found');
+    return false;
+};
