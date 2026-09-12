@@ -1,41 +1,7 @@
-/**
- * Jellyfin Audio-Only Context Menu Item (v11)
- * -----------------------------------------------------------------------
- * v10 fixes carried over: /Audio/{id}/stream, codec-aware container
- * selection, clipboard fallback for HTTP contexts, correct icon.
- *
- * v11 fixes:
- *
- * 1. ITEM ID RESOLUTION (the main bug) -- previously only captured at
- *    click time, which is why it "worked by coincidence" when a click
- *    happened to pass through an element carrying the id (e.g. clicking
- *    a search result to navigate) and failed whenever no such click
- *    preceded the menu (page refresh, or card types that expose the id
- *    differently). Now resolved with two independent strategies, tried
- *    in order when the menu item is clicked:
- *      a) If the current URL is a details page (#/details?id=...), use
- *         that directly -- authoritative, works regardless of click
- *         history, fixes the refresh case.
- *      b) Otherwise, fall back to the click-time capture, but broadened
- *         to scan ALL attributes on nearby elements for anything
- *         GUID-shaped, not just data-id/href -- different card types
- *         apparently expose the id under different attribute names.
- *
- * 2. MENU CLOSE + TOAST -- can't call Jellyfin's actual close/toast
- *    functions (only ApiClient is exposed globally in this build, no
- *    access to internal UI modules). Instead: trigger close the way a
- *    real outside-click would (click the action sheet's backdrop, which
- *    already has its own dismiss listener), and show our own toast
- *    styled to match rather than borrowing an unverified internal class.
- *
- * INSTALL: same as before -- paste into Custom JavaScript / JS Injector.
- */
 (function () {
   'use strict';
   
-
   const GUID_RE = /[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}/;
-  const COPY_MENU_TEXT_RE = /copy stream url/i;
 
   const DIRECT_COPY_MAP = {
     aac: { container: 'aac', audioCodec: 'aac' },
@@ -113,40 +79,18 @@
   }
 
   // ---- find + clone the "Copy Stream URL" menu item ----
-  function findCopyStreamUrlItem(root) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-    let node;
-    while ((node = walker.nextNode())) {
-      if (node.children.length === 0 && COPY_MENU_TEXT_RE.test(node.textContent || '')) {
-        return node.closest('button, [role="button"], .listItem') || node;
-      }
-    }
-    return null;
-  }
-
-  function injectMenuItem(actionSheetRoot) {
-    if (actionSheetRoot.querySelector('.audio-only-menu-item')) return;
-
-    const original = findCopyStreamUrlItem(actionSheetRoot);
-    if (!original) {
-      console.warn('[audio-only-menu] could not find Copy Stream URL item in', actionSheetRoot);
+function injectMenuItem2() {
+	let original = document.querySelector('button[data-id="copy-stream"]');
+	if (!original) {
+      console.warn('[audio-only-menu] could not find Copy Stream URL item');
       return;
     }
-
-    const clone = original.cloneNode(true);
+	
+	const clone = original.cloneNode(true);
     clone.classList.add('audio-only-menu-item');
-    Array.from(clone.attributes).forEach(function (attr) {
-      if (attr.name.indexOf('data-') === 0) clone.removeAttribute(attr.name);
-    });
-
-    const textNode = Array.from(clone.querySelectorAll('*')).find(function (n) {
-      return n.children.length === 0 && COPY_MENU_TEXT_RE.test(n.textContent || '');
-    });
-    if (textNode) textNode.textContent = 'Copy Audio-Only URL';
-
-    const icons = Array.from(clone.querySelectorAll('.material-icons'));
-    const contentIcon = icons.find(function (el) { return (el.textContent || '').trim().length > 0; });
-    if (contentIcon) contentIcon.textContent = 'headphones';
+	clone.removeAttribute('data-id');
+	
+	clone.querySelector('.listItemBodyText').textContent = 'Copy Audio-Only URL';
 
     clone.addEventListener('click', async function (ev) {
       ev.preventDefault();
@@ -162,9 +106,9 @@
 
       try {
         const url = await buildAudioOnlyUrl(itemId, 0);
-        const ok = await window.copy(url);
-        console.log(ok ? '[audio-only-menu] copied' : '[audio-only-menu] copy failed', url);
-        window.toast(ok ? 'Audio-only URL copied' : 'Copy failed');
+        window.copy(url);
+        console.log('[audio-only-menu] copied', url);
+        window.toast('Audio-only URL copied');
       } catch (e) {
         console.error('[audio-only-menu] failed to build/copy url', e);
         //toast('Failed to build URL');
@@ -173,34 +117,33 @@
     }, true);
 
     original.insertAdjacentElement('afterend', clone);
-    console.log('[audio-only-menu] injected menu item');
-  }
+    console.log('[audio-only-menu2] injected menu item');
 
-  const observer = new MutationObserver(function (mutations) {
+}
+
+const observer = new MutationObserver(function (mutations) {
     for (const m of mutations) {
-      for (const node of m.addedNodes) {
-        if (node.nodeType !== 1) continue;
-        if (COPY_MENU_TEXT_RE.test(node.textContent || '')) {
-          injectMenuItem(node);
+        if (m.type !== 'childList') continue;
+
+        for (const node of m.addedNodes) {
+            if (node.nodeType !== 1) continue;
+
+            if (node.dataset?.id === 'copy-stream' || node.querySelector?.('button[data-id="copy-stream"]')) {
+                injectMenuItem2();
+                return;
+            }
         }
-      }
     }
-  });
-  observer.observe(document.body, { childList: true, subtree: true });
+});
+
+observer.observe(document.body, { childList: true, subtree: true });
 
   console.log('[audio-only-menu] script loaded (v11)');
   
- /* 
-*/
-
-console.log('[audio-only-menu] script gg loaded (v11)');  
 })();
 
 
-
-
 // JELLYFIN USES THIS FUNCTION TO COPY TO CLIPBOARD
-// TODO: check if exists
 window.copy = function(e) {
     let req;
 
@@ -240,9 +183,7 @@ window.copy = function(e) {
     console.warn('Copy function not found');
     return false;
 };
-window.copycopy = async function (e) {
-   try{ copy(e);} catch {console.log("cant copy()",e);}
-};
+
 /*
 ...usage, src https://github.com/jellyfin/jellyfin-web/blob/937f603fbf997920bf1e8f615846ef3252dddd47/src/components/itemContextMenu.js#L483
                 copy(downloadHref).then(() => {
