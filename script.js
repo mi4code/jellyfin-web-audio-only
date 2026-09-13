@@ -124,7 +124,88 @@
 		}
 	});
 	observer.observe(document.body, { childList: true, subtree: true });
+/////////////////////////////////////////////////////////////////////////
 
+	// item id for live playback, via network sniffing -- resolveItemId()
+	// (click-based) is unreliable here: clicking the OSD button itself
+	// grabbed your SERVER id from an ancestor element's attribute instead
+	// of the playing item's id, which is what caused the 404s.
+	const PLAYBACK_ITEM_ID_RE = /\/(?:videos|Videos|Items|Audio)\/([0-9a-fA-F-]{32,36})\b.*?(PlaybackInfo|master\.m3u8|\/stream)/i;
+	let lastPlayingItemId = null;
+
+	const origFetch = window.fetch;
+	window.fetch = function (input, init) {
+		try {
+			const url = typeof input === 'string' ? input : input && input.url;
+			const m = url && url.match(PLAYBACK_ITEM_ID_RE);
+			if (m) lastPlayingItemId = m[1].replace(/-/g, '');
+		} catch (e) {}
+		return origFetch.apply(this, arguments);
+	};
+	const origXhrOpen = XMLHttpRequest.prototype.open;
+	XMLHttpRequest.prototype.open = function (method, url) {
+		try {
+			const m = url && url.match(PLAYBACK_ITEM_ID_RE);
+			if (m) lastPlayingItemId = m[1].replace(/-/g, '');
+		} catch (e) {}
+		return origXhrOpen.apply(this, arguments);
+	};
+
+	// audio-only OSD button for live video playback
+	function injectVideoOsdButton() {
+		const row = document.querySelector('.videoOsdBottom .buttons');
+		if (!row) return;
+		if (row.querySelector('.audio-only-osd-button')) return; // already injected for this player instance
+
+		const btn = document.createElement('button');
+		btn.type = 'button';
+		btn.className = 'paper-icon-button-light audio-only-osd-button';
+		btn.title = 'Switch to audio-only (no video)';
+		btn.innerHTML = '<span class="material-icons" aria-hidden="true">headphones</span>';
+
+		btn.addEventListener('click', async function () {
+			const video = document.querySelector('video');
+			if (!video) {
+				console.warn('[jellyfin-web-audio-only] no video element found');
+				return;
+			}
+			if (!lastPlayingItemId) {
+				console.warn('[jellyfin-web-audio-only] no item id captured yet -- has playback fully started?');
+				return;
+			}
+
+			const resumeAt = video.currentTime || 0;
+			const url = await buildAudioOnlyUrl(lastPlayingItemId, resumeAt);
+			console.log('[jellyfin-web-audio-only] switching video src to', url);
+
+			video.pause();
+			video.src = url;
+			video.load();
+			const p = video.play();
+			if (p && p.catch) p.catch(function (e) { console.warn('[jellyfin-web-audio-only] play() rejected', e); });
+		});
+
+		row.insertBefore(btn, row.firstChild);
+		console.log('[jellyfin-web-audio-only] injected OSD audio-only button');
+	}
+
+	const videoObserver = new MutationObserver(function (mutations) {
+		for (const m of mutations) {
+			if (m.type !== 'childList') continue;
+
+			for (const node of m.addedNodes) {
+				if (node.nodeType !== 1) continue;
+
+				if (node.matches?.('.videoOsdBottom') || node.querySelector?.('.videoOsdBottom .buttons')) {
+					injectVideoOsdButton();
+					return;
+				}
+			}
+		}
+	});
+	videoObserver.observe(document.body, { childList: true, subtree: true });
+
+/////////////////////////////////////////////////////////////////////////
 	console.log('[jellyfin-web-audio-only] script loaded');
 })();
 
