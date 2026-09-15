@@ -124,70 +124,32 @@
 		}
 	});
 	observer.observe(document.body, { childList: true, subtree: true });
-/////////////////////////////////////////////////////////////////////////
 
+	// observe the UI and insert video OSD button
 	let audioOnlyPlaybackState = false;
-
-	//item id for live playback, via network sniffing -- resolveItemId() (click-based) is unreliable here: clicking the OSD button itself grabbed your SERVER id from an ancestor element's attribute instead of the playing item's id, which is what caused the 404s.
-	const PLAYBACK_ITEM_ID_RE = /\/(?:videos|Videos|Items|Audio)\/([0-9a-fA-F-]{32,36})\b.*?(PlaybackInfo|master\.m3u8|\/stream)/i;
-	let lastPlayingItemId = null;
-	const origFetch = window.fetch;
-	window.fetch = function (input, init) {
-		try {
-			const url = typeof input === 'string' ? input : input && input.url;
-			const m = url && url.match(PLAYBACK_ITEM_ID_RE);
-			if (m) lastPlayingItemId = m[1].replace(/-/g, '');
-		} catch (e) {}
-		return origFetch.apply(this, arguments);
-	};
-	const origXhrOpen = XMLHttpRequest.prototype.open;
-	XMLHttpRequest.prototype.open = function (method, url) {
-		try {
-			const m = url && url.match(PLAYBACK_ITEM_ID_RE);
-			if (m) lastPlayingItemId = m[1].replace(/-/g, '');
-		} catch (e) {}
-		return origXhrOpen.apply(this, arguments);
-	};
-
-	// TODO: this wont jump to the right timestamp and starts from the beginning (video not buffered) alternative way with second arg of buildAudioOnlyUrl breaks timestamp
-	async function switchToAudioOnly () {
-		const video = document.querySelector('video');
-		if (!video) {
-			console.warn('[jellyfin-web-audio-only] no video element found');
-			return;
-		}
-		const resumeAt = video.currentTime || 0;
-		const url = await buildAudioOnlyUrl(lastPlayingItemId, 0);
-		video.pause();
-		video.src = url;
-		video.load();
-		const p = video.play();
-		video.currentTime = resumeAt;
-		if (p && p.catch) p.catch(function (e) { console.warn('[jellyfin-web-audio-only] play() rejected', e); });
-		console.log('[jellyfin-web-audio-only] switched video src to', url);
-	}
-
-	//audio-only OSD button for live video playback
 	function injectVideoOsdButton() {
-		const row = document.querySelector('.videoOsdBottom .buttons');
-		if (!row) return;
-		if (row.querySelector('.audio-only-osd-button')) return; // already injected for this player instance
+		const row = document.querySelector('.buttons.focuscontainer-x');
+		if (row.querySelector('.btnAudioOnly')) return; // already injected for this player instance
 
 		const btn = document.createElement('button');
 		btn.type = 'button';
-		btn.className = 'paper-icon-button-light audio-only-osd-button';
-		btn.title = 'Switch to audio-only (no video)';
-		btn.innerHTML = '<span class="material-icons" aria-hidden="true">headphones</span>';
-
+		btn.className = 'btnAudioOnly autoSize paper-icon-button-light ';
+		btn.title = 'Switch to audio-only';
+		btn.innerHTML = '<span class="material-icons" aria-hidden="true">' + (audioOnlyPlaybackState ? "image" : "hide_image") + '</span>';
 		btn.addEventListener('click', async function () {
-			//switchToAudioOnly();
 			audioOnlyPlaybackState = !audioOnlyPlaybackState;
+			btn.innerHTML = '<span class="material-icons" aria-hidden="true">' + (audioOnlyPlaybackState ? "image" : "hide_image") + '</span>';
+			if (audioOnlyPlaybackState) {
+				switchToAudioOnly();
+			}
+			else {
+				// FIXME: switching back to audio+video asap (currently starts taking effect on next media)
+			}
 		});
 
-		row.insertBefore(btn, row.firstChild);
+		row.insertBefore(btn, row.querySelector('.btnUserRating'));
 		console.log('[jellyfin-web-audio-only] injected OSD audio-only button');
 	}
-
 	const videoObserver = new MutationObserver(function (mutations) {
 		for (const m of mutations) {
 			if (m.type !== 'childList') continue;
@@ -202,9 +164,54 @@
 	});
 	videoObserver.observe(document.body, { childList: true, subtree: true });
 
+	// item id guessing, via network sniffing (helps with playlists)
+	const PLAYBACK_ITEM_ID_RE = /\/(?:videos|Videos|Items|Audio)\/([0-9a-fA-F-]{32,36})\b.*?(PlaybackInfo|master\.m3u8|\/stream)/i;
+	let lastPlayingItemId = null;
+	const origFetch = window.fetch;
+	window.fetch = function (input, init) {
+		try {
+			const url = typeof input === 'string' ? input : input && input.url;
+			const m = url && url.match(PLAYBACK_ITEM_ID_RE);
+			if (m) lastPlayingItemId = m[1].replace(/-/g, '');
+		}
+		catch (e) {}
+		return origFetch.apply(this, arguments);
+	};
+	const origXhrOpen = XMLHttpRequest.prototype.open;
+	XMLHttpRequest.prototype.open = function (method, url) {
+		try {
+			const m = url && url.match(PLAYBACK_ITEM_ID_RE);
+			if (m) lastPlayingItemId = m[1].replace(/-/g, '');
+		} 
+		catch (e) {}
+		return origXhrOpen.apply(this, arguments);
+	};
+
+	// swap video source for audio only one
+	async function switchToAudioOnly () {
+		const video = document.querySelector('video');
+		if (!video) {
+			console.warn('[jellyfin-web-audio-only] no video element found');
+			return;
+		}
+		const resumeAt = video.currentTime || 0;
+		const url = await buildAudioOnlyUrl(lastPlayingItemId, 0);
+		const paused = video.paused;
+		video.pause();
+		video.src = url;
+		video.load();
+		video.currentTime = resumeAt; // FIXME: (firefox) this wont jump to the right timestamp and starts from the start (cant make a jump if video not buffered) alternative way is 'startPositionSeconds' arg of 'buildAudioOnlyUrl' (but this breaks timestamp consistency)
+		if (!paused) {
+			const p = video.play();
+			if (p && p.catch) p.catch(function (e) { console.warn('[jellyfin-web-audio-only] play() rejected', e); });
+		}
+		console.log('[jellyfin-web-audio-only] switched video src to', url);
+	}
 
 
-	let lastAutoSwitchedItemId = null;
+
+
+	/*let lastAutoSwitchedItemId = null;
 	let mutedForAutoSwitch = false;
 
 	setInterval(function () {
@@ -218,7 +225,7 @@
 		// new item detected -- mute right away so nothing is heard while
 		// Jellyfin finishes setting up its own normal playback
 		if (!mutedForAutoSwitch) {
-			video.muted = true;
+			video.muted = true; // FIXME: hide volume overlay ('.iconOsd.volumeOsd')
 			mutedForAutoSwitch = true;
 			console.log('[jellyfin-web-audio-only] new item detected, muted and waiting for real playback:', lastPlayingItemId);
 		}
@@ -241,9 +248,30 @@
 				}
 			}, 100);
 		});
-	}, 300);
+	}, 300);*/
 	
-/////////////////////////////////////////////////////////////////////////
+	document.addEventListener('playing', function (ev) {
+		const video = ev.target;
+		if (!(video instanceof HTMLVideoElement)) return;
+		if (!lastPlayingItemId) return;
+
+		if (video.dataset.audioOnly === lastPlayingItemId) {
+			// this IS our own audio-only swap for the current item confirming it's really playing
+			video.muted = false;
+			return;
+		}
+
+		if (!audioOnlyPlaybackState) return;
+
+		// a different item just started playing normally -- mute immediately,
+		// mark it BEFORE swapping so the 'playing' event the swap itself
+		// triggers is recognized above as the confirmation, not a new item
+		video.muted = true; // FIXME: hide volume overlay ('.iconOsd.volumeOsd')
+		video.dataset.audioOnly = lastPlayingItemId;
+		switchToAudioOnly();
+	}, true);
+	
+	
 	console.log('[jellyfin-web-audio-only] script loaded');
 })();
 
