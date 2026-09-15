@@ -1,5 +1,7 @@
 ## jellyfin-web-audio-only
 
+![](./SCREENSHOT.png)
+
 Inject script to add `Copy Audio-Only URL` and `Switch to audio-only` to Jellyfin web UI.
 
 This is useful with podcasts/music videos when you want to reduce bandwidth without transcoding. 
