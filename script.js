@@ -134,16 +134,17 @@
 		const btn = document.createElement('button');
 		btn.type = 'button';
 		btn.className = 'btnAudioOnly autoSize paper-icon-button-light ';
-		btn.title = 'Switch to audio-only';
+		btn.title = (audioOnlyPlaybackState ? 'Switch back to video' : 'Switch to audio-only');
 		btn.innerHTML = '<span class="material-icons" aria-hidden="true">' + (audioOnlyPlaybackState ? "image" : "hide_image") + '</span>';
 		btn.addEventListener('click', async function () {
 			audioOnlyPlaybackState = !audioOnlyPlaybackState;
+			btn.title = (audioOnlyPlaybackState ? 'Switch back to video' : 'Switch to audio-only');
 			btn.innerHTML = '<span class="material-icons" aria-hidden="true">' + (audioOnlyPlaybackState ? "image" : "hide_image") + '</span>';
 			if (audioOnlyPlaybackState) {
 				switchToAudioOnly();
 			}
 			else {
-				// FIXME: switching back to audio+video asap (currently starts taking effect on next media)
+				switchBackToVideo();
 			}
 		});
 
@@ -194,10 +195,11 @@
 			console.warn('[jellyfin-web-audio-only] no video element found');
 			return;
 		}
-		const resumeAt = video.currentTime || 0;
-		const url = await buildAudioOnlyUrl(lastPlayingItemId, 0);
 		const paused = video.paused;
 		video.pause();
+		const resumeAt = video.currentTime || 0;
+		const url = await buildAudioOnlyUrl(lastPlayingItemId, 0);
+		video.dataset.srcOld = video.src;
 		video.src = url;
 		video.load();
 		video.currentTime = resumeAt; // FIXME: (firefox) this wont jump to the right timestamp and starts from the start (cant make a jump if video not buffered) alternative way is 'startPositionSeconds' arg of 'buildAudioOnlyUrl' (but this breaks timestamp consistency)
@@ -207,70 +209,38 @@
 		}
 		console.log('[jellyfin-web-audio-only] switched video src to', url);
 	}
-
-
-
-
-	/*let lastAutoSwitchedItemId = null;
-	let mutedForAutoSwitch = false;
-
-	setInterval(function () {
-		if (!audioOnlyPlaybackState) return;
-		if (!lastPlayingItemId) return;
-		const video = document.querySelector('video');
-		if (!video) return;
-
-		if (lastPlayingItemId === lastAutoSwitchedItemId) return; // nothing new to do
-
-		// new item detected -- mute right away so nothing is heard while
-		// Jellyfin finishes setting up its own normal playback
-		if (!mutedForAutoSwitch) {
-			video.muted = true; // FIXME: hide volume overlay ('.iconOsd.volumeOsd')
-			mutedForAutoSwitch = true;
-			console.log('[jellyfin-web-audio-only] new item detected, muted and waiting for real playback:', lastPlayingItemId);
-		}
-
-		// don't swap until Jellyfin's own playback has genuinely started --
-		// swapping earlier races its own src assignment and gets overwritten
-		const reallyPlaying = !video.paused && video.readyState >= 3 && video.currentTime > 0;
-		if (!reallyPlaying) return;
-
-		lastAutoSwitchedItemId = lastPlayingItemId;
-		switchToAudioOnly().then(function () {
-			// unmute once the audio-only source is itself actually flowing
-			const check = setInterval(function () {
-				const v = document.querySelector('video');
-				if (!v) return;
-				if (!v.paused && v.readyState >= 3) {
-					v.muted = false;
-					mutedForAutoSwitch = false;
-					clearInterval(check);
-				}
-			}, 100);
-		});
-	}, 300);*/
 	
+	// swap video source for the original one
+	async function switchBackToVideo (){
+		const video = document.querySelector('video');
+		if (!video) {
+			console.warn('[jellyfin-web-audio-only] no video element found');
+			return;
+		}
+		const paused = video.paused;
+		video.pause();
+		const resumeAt = video.currentTime || 0;
+		video.src = video.dataset.srcOld;
+		video.load();
+		video.currentTime = resumeAt; // FIXME: (firefox-only) this wont jump to the right timestamp and starts from the start (cant make a jump if video not buffered) alternative way is 'startPositionSeconds' arg of 'buildAudioOnlyUrl' (but this breaks timestamp consistency)
+		if (!paused) {
+			const p = video.play();
+			if (p && p.catch) p.catch(function (e) { console.warn('[jellyfin-web-audio-only] play() rejected', e); });
+		}
+		console.log('[jellyfin-web-audio-only] switched back video src to', video.dataset.srcOld);
+	}
+	
+	// automatically switch every video to audio only 
 	document.addEventListener('playing', function (ev) {
+		if (!audioOnlyPlaybackState) return;
+		
 		const video = ev.target;
 		if (!(video instanceof HTMLVideoElement)) return;
 		if (!lastPlayingItemId) return;
+		if (video.src.includes('/Audio/')) return;
 
-		if (video.dataset.audioOnly === lastPlayingItemId) {
-			// this IS our own audio-only swap for the current item confirming it's really playing
-			video.muted = false;
-			return;
-		}
-
-		if (!audioOnlyPlaybackState) return;
-
-		// a different item just started playing normally -- mute immediately,
-		// mark it BEFORE swapping so the 'playing' event the swap itself
-		// triggers is recognized above as the confirmation, not a new item
-		video.muted = true; // FIXME: hide volume overlay ('.iconOsd.volumeOsd')
-		video.dataset.audioOnly = lastPlayingItemId;
-		switchToAudioOnly();
+		setTimeout(function(){switchToAudioOnly()}, 100); // FIXME: carefully pick the time to avoid video playback error NO_MEDIA (video.readyState >= 3 && video.currentTime > 0), but this seems to work fine so far
 	}, true);
-	
 	
 	console.log('[jellyfin-web-audio-only] script loaded');
 })();
@@ -365,10 +335,12 @@ window.toast = function(e) {
 };
 
 /*
-...usage, src https://github.com/jellyfin/jellyfin-web/blob/937f603fbf997920bf1e8f615846ef3252dddd47/src/components/itemContextMenu.js#L483
-                copy(downloadHref).then(() => {
-                    toast(globalize.translate('CopyStreamURLSuccess'));
-                }).catch(() => {
-                    prompt(globalize.translate('CopyStreamURL'), downloadHref);
-                });
+NOTES:
+	this is how the native copy stream url feature works: 
+	copy(downloadHref).then(() => {
+		toast(globalize.translate('CopyStreamURLSuccess'));
+	}).catch(() => {
+		prompt(globalize.translate('CopyStreamURL'), downloadHref);
+	});
+	source: https://github.com/jellyfin/jellyfin-web/blob/937f603fbf997920bf1e8f615846ef3252dddd47/src/components/itemContextMenu.js#L483
 */
